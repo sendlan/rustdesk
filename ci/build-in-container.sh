@@ -57,6 +57,17 @@ environment:
   sdk: ^3.10.0-0
 EOF
   echo 'flutter_gpu' > "$FLUTTER_DIR/bin/cache/pkg/flutter_gpu/lib/gpu.dart"
+  # The flutter tool refuses to run unless the SDK directory is a git clone
+  # ("The Flutter directory is not a clone of the GitHub project"). The official
+  # loong64 tarball ships without .git, so fake a minimal repo like the local
+  # build machine does: track everything, one commit, tag, dead remote.
+  git -C "$FLUTTER_DIR" init -q
+  git -C "$FLUTTER_DIR" config user.name a
+  git -C "$FLUTTER_DIR" config user.email a@b
+  git -C "$FLUTTER_DIR" add -A 2>/dev/null
+  git -C "$FLUTTER_DIR" -c commit.gpgsign=false commit -q -m init
+  git -C "$FLUTTER_DIR" tag 3.45.0
+  git -C "$FLUTTER_DIR" remote add origin /nonexistent-local-flutter
 fi
 export PATH="$FLUTTER_DIR/bin:$PATH"
 export FLUTTER_PREBUILT_ENGINE_VERSION=efede77a24d2a7737ae2e339d1f0693fe0d356a1
@@ -67,23 +78,35 @@ cd "$SRC"
 bash patches/apply.sh --check
 
 # --- Bridge codegen (gitignored generated files, must run every clean build) ---
-# Upstream codegen 1.80.1's own Cargo.lock pulls linux-raw-sys 0.1.4, which has
-# no loongarch64 support, so `cargo install` cannot build it here. Use the
-# prebuilt loong64 binary checked into tools/ (built on glibc 2.42, needs >=2.39;
-# trixie ships 2.41). It is the exact same 1.80.1 version.
-CODEGEN=/usr/local/bin/flutter_rust_bridge_codegen
-if [ ! -x "$CODEGEN" ]; then
-  test -f /src/tools/flutter_rust_bridge_codegen-1.80.1-loong64.gz
-  echo '3664dea062e9a382a93436ef5e6241abc37beb369ab131e950dc1d55bc6a2b55  /src/tools/flutter_rust_bridge_codegen-1.80.1-loong64.gz' | sha256sum -c -
-  gunzip -c /src/tools/flutter_rust_bridge_codegen-1.80.1-loong64.gz > "$CODEGEN"
-  chmod +x "$CODEGEN"
+# Build codegen 1.80.1 from its official crates.io source. Its lockfile pins
+# linux-raw-sys 0.1.4 (clap 4.1 -> is-terminal 0.4.4 -> rustix 0.36), which has
+# no loongarch64 tables. is-terminal >=0.4.16 uses libc at runtime instead of
+# rustix, and clap 4.1's is-terminal req (0.4.1) accepts it, so a semver
+# compatible `cargo update` removes the linux-raw-sys 0.1.x subgraph entirely.
+# Everything compiles from crates.io sources; no prebuilt binaries involved.
+CODEGEN_DIR=/tmp/frb-codegen
+if [ ! -x "$CODEGEN_DIR/target/release/flutter_rust_bridge_codegen" ]; then
+  mkdir -p "$CODEGEN_DIR/.cargo" "$CODEGEN_DIR/vendor"
+  cat > "$CODEGEN_DIR/.cargo/config.toml" <<'EOF'
+[patch.crates-io]
+is-terminal = { path = "vendor/is-terminal-0.4.16" }
+EOF
+  curl -sSL -o /tmp/ist.crate https://static.crates.io/crates/is-terminal/is-terminal-0.4.16.crate
+  tar xf /tmp/ist.crate -C "$CODEGEN_DIR/vendor"
+  curl -sSL -o /tmp/fbrc.crate https://static.crates.io/crates/flutter_rust_bridge_codegen/flutter_rust_bridge_codegen-1.80.1.crate
+  tar xf /tmp/fbrc.crate -C "$CODEGEN_DIR"
+  cd "$CODEGEN_DIR/flutter_rust_bridge_codegen-1.80.1"
+  cargo update -p is-terminal --precise 0.4.16
+  cargo build --release
+  cp target/release/flutter_rust_bridge_codegen /usr/local/bin/
+  flutter_rust_bridge_codegen --version
+  cd "$SRC"
 fi
-"$CODEGEN" --version
 # ffigen wants LLVM's base dir (it appends /lib/libclang.so itself).
 LLVM_BASE=$(dirname "$(dirname "$(find /usr/lib -name libclang.so 2>/dev/null | head -1)")")
 flutter --version
 flutter pub get
-$CODEGEN \
+flutter_rust_bridge_codegen \
   --rust-input ./src/flutter_ffi.rs \
   --dart-output ./flutter/lib/generated_bridge.dart \
   --llvm-path "$LLVM_BASE"
