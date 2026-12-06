@@ -67,15 +67,23 @@ cd "$SRC"
 bash patches/apply.sh --check
 
 # --- Bridge codegen (gitignored generated files, must run every clean build) ---
-# flutter_rust_bridge_codegen 1.80.1 is not on crates.io as a bin; install from tag.
-if ! command -v flutter_rust_bridge_codegen >/dev/null 2>&1; then
-  cargo install flutter_rust_bridge_codegen --version 1.80.1 --locked
+# Upstream codegen 1.80.1's own Cargo.lock pulls linux-raw-sys 0.1.4, which has
+# no loongarch64 support, so `cargo install` cannot build it here. Use the
+# prebuilt loong64 binary checked into tools/ (built on glibc 2.42, needs >=2.39;
+# trixie ships 2.41). It is the exact same 1.80.1 version.
+CODEGEN=/usr/local/bin/flutter_rust_bridge_codegen
+if [ ! -x "$CODEGEN" ]; then
+  test -f /src/tools/flutter_rust_bridge_codegen-1.80.1-loong64.gz
+  echo '3664dea062e9a382a93436ef5e6241abc37beb369ab131e950dc1d55bc6a2b55  /src/tools/flutter_rust_bridge_codegen-1.80.1-loong64.gz' | sha256sum -c -
+  gunzip -c /src/tools/flutter_rust_bridge_codegen-1.80.1-loong64.gz > "$CODEGEN"
+  chmod +x "$CODEGEN"
 fi
+"$CODEGEN" --version
 # ffigen wants LLVM's base dir (it appends /lib/libclang.so itself).
 LLVM_BASE=$(dirname "$(dirname "$(find /usr/lib -name libclang.so 2>/dev/null | head -1)")")
 flutter --version
 flutter pub get
-~/.cargo/bin/flutter_rust_bridge_codegen \
+$CODEGEN \
   --rust-input ./src/flutter_ffi.rs \
   --dart-output ./flutter/lib/generated_bridge.dart \
   --llvm-path "$LLVM_BASE"
