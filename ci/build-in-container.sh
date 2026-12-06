@@ -14,7 +14,7 @@ apt-get install -y --no-install-recommends \
   libgtk-3-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
   libasound2-dev libpulse-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
   libva-dev libunwind-dev libclang-dev libayatana-appindicator3-dev \
-  libxdo-dev libpam0g-dev libopus-dev
+  libxdo-dev libpam0g-dev libopus-dev unzip ninja-build zip
 
 . "$HOME/.cargo/env" 2>/dev/null || true
 if ! command -v cargo >/dev/null 2>&1; then
