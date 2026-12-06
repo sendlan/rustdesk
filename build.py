@@ -31,7 +31,14 @@ if windows:
 elif osx:
     flutter_build_dir = 'build/macos/Build/Products/Release/'
 else:
-    flutter_build_dir = 'build/linux/x64/release/bundle/'
+    # Mirror the windows branch: flutter's linux build dir uses its own arch
+    # name, which is not always uname's (x86_64 -> x64, loongarch64 -> loong64).
+    linux_arch = platform.machine().lower()
+    if linux_arch in ('x86_64', 'amd64'):
+        linux_arch = 'x64'
+    elif linux_arch == 'loongarch64':
+        linux_arch = 'loong64'
+    flutter_build_dir = f'build/linux/{linux_arch}/release/bundle/'
 flutter_build_dir_2 = f'flutter/{flutter_build_dir}'
 skip_cargo = False
 
