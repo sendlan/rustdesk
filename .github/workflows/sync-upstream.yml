@@ -1,0 +1,153 @@
+name: Sync upstream RustDesk
+
+# Track rustdesk/rustdesk releases. On a new upstream tag: merge into our `loong64`
+# branch, keep our loong64-specific files (vendor/, patches/, ci/, workflow),
+# prefer upstream for shared files, then REPLAY our patches via patches/apply.sh.
+# Finally dispatch the loong64 build workflow (GITHUB_TOKEN tag pushes don't fire
+# other workflows, but workflow_dispatch is exempt).
+
+on:
+  schedule:
+    - cron: '30 2 * * *'   # UTC 02:30 = Beijing 10:30
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: rustdesk/rustdesk
+  OUR_BRANCH: loong64
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ env.OUR_BRANCH }}
+          fetch-depth: 0
+          submodules: recursive
+
+      - name: Fetch upstream tags
+        run: |
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch upstream --tags --force
+
+      - name: Detect latest upstream release
+        id: detect
+        run: |
+          # rustdesk tags have no v prefix: 1.5.3, 1.5.4, ...
+          UP_TAG=$(git tag -l '[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -v '^loong64' | head -1)
+          echo "up_tag=$UP_TAG" >> "$GITHUB_OUTPUT"
+          if [ -z "$UP_TAG" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"; echo "no upstream release tags"
+          elif git merge-base --is-ancestor "${UP_TAG}^{commit}" "$OUR_BRANCH" 2>/dev/null; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"; echo "already synced: $UP_TAG"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"; echo "new upstream: $UP_TAG"
+          fi
+
+      - name: Merge upstream
+        if: steps.detect.outputs.skip == 'false'
+        run: |
+          TAG="${{ steps.detect.outputs.up_tag }}"
+          git config user.name "loong64 sync bot"
+          git config user.email "actions@users.noreply.github.com"
+
+          # GITHUB_TOKEN cannot push changes under .github/workflows/ (no
+          # 'workflows' permission) and upstream releases routinely touch
+          # them. Snapshot our workflow files now; restore them after the
+          # merge so the pushed commit never modifies .github/workflows/.
+          WF_SNAP=$(mktemp -d)
+          git ls-files .github/workflows/ | while read -r f; do
+            mkdir -p "$WF_SNAP/$(dirname "$f")"
+            cp "$f" "$WF_SNAP/$f"
+          done
+
+          if ! git merge --no-edit "$TAG"; then
+            CONFLICTS=$(git diff --name-only --diff-filter=U)
+            echo "conflicted files: $CONFLICTS"
+            # Shared files: take upstream wholesale; our patches get replayed after.
+            # loong64-owned paths must NEVER appear here (they have no upstream counterpart),
+            # but guard anyway: if one does, keep ours.
+            BAD=$(echo "$CONFLICTS" | grep -vE '^(Cargo\.toml|Cargo\.lock|build\.py|flutter/lib/common\.dart|flutter/pubspec\.lock|src/|libs/|docs/|res/|\.gitignore|\.github/workflows/flutter-build\.yml)' || true)
+            if [ -n "$BAD" ]; then
+              echo "::error::conflict beyond auto-resolvable files: $BAD"
+              git merge --abort
+              exit 1
+            fi
+            for f in $CONFLICTS; do
+              # vendor/ patches/ ci/ .github are ours; never take upstream for them
+              case "$f" in
+                vendor/*|patches/*|ci/*|.gitignore|.github/workflows/loong64-build.yml|.github/workflows/sync-upstream.yml)
+                  git checkout "$OUR_BRANCH" -- "$f" ;;
+                *)
+                  git checkout "$TAG" -- "$f" ;;
+              esac
+            done
+            git add -A
+            git -c core.editor=true merge --continue
+          fi
+
+          # Restore our snapshotted workflow files and drop any workflow file
+          # upstream added, so this commit never touches .github/workflows/.
+          if ! diff -qr "$WF_SNAP/.github/workflows" .github/workflows/ >/dev/null 2>&1; then
+            find .github/workflows/ -type f -delete 2>/dev/null || true
+            (cd "$WF_SNAP" && tar cf - .github/workflows) | tar xf -
+            git add -A
+            git -c core.editor=true commit --amend --no-edit
+          fi
+          rm -rf "$WF_SNAP"
+
+      - name: Replay loong64 patches (soft — CI is the arbiter)
+        if: steps.detect.outputs.skip == 'false'
+        run: |
+          TAG="${{ steps.detect.outputs.up_tag }}"
+          # Self-healing patch replay. --soft never fails on a stale patch:
+          #   - upstream already fixed it   -> RETIRED (reverse-applies)
+          #   - still applies               -> APPLIED
+          #   - upstream rewrote the lines  -> SKIPPED, recorded in .patch-status
+          # Then the CI build (dispatched below) is the real test:
+          #   green -> all good (SKIPPED patches were indeed obsolete)
+          #   red   -> a human looks at .patch-status and updates that one patch
+          # Nobody has to babysit every upstream release.
+          bash patches/apply.sh --soft
+          echo "=== patch status after merge ==="
+          cat .patch-status
+          # Regenerate Cargo.lock against the merged manifest, keeping the vendor patch.
+          cargo --version || { curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal && echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; }
+          cargo metadata --format-version 1 > /dev/null
+          git add -A
+          git diff --cached --quiet || git -c core.editor=true commit --amend --no-edit
+
+      - name: Push and tag
+        if: steps.detect.outputs.skip == 'false'
+        run: |
+          TAG="${{ steps.detect.outputs.up_tag }}"
+          for i in 1 2 3 4 5; do
+            if git push origin "$OUR_BRANCH"; then
+              echo "pushed $OUR_BRANCH (upstream $TAG)"; exit 0
+            fi
+            echo "push attempt $i failed, retrying"; sleep 20
+          done
+          echo "::error::push failed after 5 attempts"; exit 1
+
+      # GITHUB_TOKEN pushes don't trigger other workflows; workflow_dispatch does.
+      - name: Trigger loong64 build
+        if: steps.detect.outputs.skip == 'false'
+        run: |
+          for i in 1 2 3 4 5; do
+            code=$(curl -s -o /tmp/dispatch.json -w '%{http_code}' -X POST \
+              -H "Authorization: Bearer ${{ github.token }}" \
+              -H 'Accept: application/vnd.github+json' \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/loong64-build.yml/dispatches" \
+              -d "{\"ref\":\"${{ env.OUR_BRANCH }}\",\"inputs\":{\"version\":\"${{ steps.detect.outputs.up_tag }}\",\"publish\":true}}")
+            [ "$code" = "204" ] && { echo "build dispatched"; exit 0; }
+            echo "dispatch attempt $i: HTTP $code"; sleep 15
+          done
+          echo "::error::failed to dispatch build"; cat /tmp/dispatch.json 2>/dev/null || true; exit 1
