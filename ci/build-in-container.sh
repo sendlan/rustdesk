@@ -22,6 +22,9 @@ if ! command -v cargo >/dev/null 2>&1; then
   . "$HOME/.cargo/env"
 fi
 rustc --version
+# flutter_rust_bridge_codegen formats its generated bridge_generated.rs with rustfmt;
+# the minimal toolchain profile does not include it.
+rustup component add rustfmt
 
 # --- Flutter loong64 SDK (v2026.05.20.1, verified SHA256) ---
 FLUTTER_DIR=/opt/flutter-loong64
