@@ -105,7 +105,7 @@ fi
 # ffigen wants LLVM's base dir (it appends /lib/libclang.so itself).
 LLVM_BASE=$(dirname "$(dirname "$(find /usr/lib -name libclang.so 2>/dev/null | head -1)")")
 flutter --version
-flutter pub get
+(cd "$SRC/flutter" && flutter pub get)
 flutter_rust_bridge_codegen \
   --rust-input ./src/flutter_ffi.rs \
   --dart-output ./flutter/lib/generated_bridge.dart \
