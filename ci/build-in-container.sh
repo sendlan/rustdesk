@@ -190,7 +190,9 @@ cargo build --locked --features flutter,linux-pkg-config --lib --release
 
 # --- Flutter + deb via upstream build.py ---
 export DEB_ARCH=loong64
-python3 build.py --flutter --skip-cargo
+# Cross-built loong64 bundle has no DRM/KMS capture backend (no libdrmtap), so
+# skip the drm feature that upstream 1.5.5 enables by default for Linux Flutter.
+python3 build.py --flutter --skip-cargo --no-drm
 
 deb=$(ls rustdesk-*.deb | head -1)
 # Name artifacts <version>-<arch>, deriving version from the built package so
