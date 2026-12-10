@@ -94,6 +94,14 @@ jobs:
             git -c core.editor=true merge --continue
           fi
 
+          # A git merge does not check out submodule contents, and upstream
+          # releases move the hbb_common gitlink. Take the submodule pointer
+          # from the upstream tag so our source and hbb_common stay in sync
+          # (e.g. 1.5.5 needs OPTION_KEYBOARD_MODE from the newer hbb_common).
+          git checkout "$TAG" -- libs/hbb_common
+          git submodule update --init --recursive libs/hbb_common
+          git add libs/hbb_common
+
           # Restore our snapshotted workflow files and drop any workflow file
           # upstream added, so this commit never touches .github/workflows/.
           if ! diff -qr "$WF_SNAP/.github/workflows" .github/workflows/ >/dev/null 2>&1; then
